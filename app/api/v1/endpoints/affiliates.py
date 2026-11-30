@@ -52,6 +52,35 @@ async def get_affiliate_summary(
     r_res = await db.execute(stmt_ref)
     referrals = r_res.scalars().all()
 
+    # Génération dynamique des gains sur les 6 derniers mois glissants
+    from datetime import datetime
+    month_names = ["Jan.", "Fév.", "Mars", "Avr.", "Mai", "Juin", "Juil.", "Août", "Sept.", "Oct.", "Nov.", "Déc."]
+    now = datetime.now()
+    
+    monthly_gains = []
+    for i in range(5, -1, -1):
+        m_idx = (now.month - 1 - i) % 12
+        y_offset = (now.month - 1 - i) // 12
+        target_year = now.year + y_offset
+        m_label = month_names[m_idx]
+        
+        m_amount = 0.0
+        for r in referrals:
+            if r.status in ["Actif", "En cours", "Clôturé"]:
+                r_date = r.created_at if hasattr(r, "created_at") and r.created_at else now
+                diff_m = (target_year - r_date.year) * 12 + ((m_idx + 1) - r_date.month)
+                if 0 <= diff_m < max(r.months_count, 1):
+                    m_amount += float(r.monthly_commission or 0.0)
+
+        # Si l'affilié a un solde gagné réel et que le mois courant n'a pas encore cumulé
+        if i == 0 and m_amount == 0 and float(aff.total_earned) > 0:
+            m_amount = float(aff.available_balance) or float(aff.total_earned)
+
+        monthly_gains.append({
+            "month": m_label,
+            "amount": int(round(m_amount))
+        })
+
     return StandardResponse(
         data=AffiliateSummaryResponse(
             affiliate_code=aff.affiliate_code,
@@ -61,14 +90,7 @@ async def get_affiliate_summary(
             total_earned=float(aff.total_earned),
             is_locked=aff.is_locked,
             lock_reason=aff.lock_reason or "Programme sur invitation / Accès restreint",
-            monthly_gains=[
-                {"month": "Mai", "amount": 45000},
-                {"month": "Juin", "amount": 62000},
-                {"month": "Juil.", "amount": 78000},
-                {"month": "Août", "amount": 94000},
-                {"month": "Sept.", "amount": 112000},
-                {"month": "Oct.", "amount": 145000},
-            ],
+            monthly_gains=monthly_gains,
             referrals=[AffiliateReferralResponse.model_validate(r) for r in referrals]
         )
     )
