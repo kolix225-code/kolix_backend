@@ -1,7 +1,9 @@
 # app/api/v1/endpoints/public_store.py
+from datetime import datetime, timezone
 import uuid
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -167,4 +169,77 @@ async def checkout_cod_order(
             "created_at": order.created_at.isoformat() if order.created_at else None
         }
     )
+
+
+class PublicTrackEventRequest(BaseModel):
+    shop_id: Optional[str] = None
+    product_id: Optional[str] = None
+    event: str  # "store_visit" | "product_view" | "form_open"
+
+
+@router.post("/track", response_model=StandardResponse[dict])
+async def track_public_analytics_event(
+    data: PublicTrackEventRequest,
+    db: Annotated[AsyncSession, Depends(get_db)]
+):
+    """Enregistre un événement réel de visite boutique, vue fiche produit ou ouverture de formulaire COD."""
+    event_key_map = {
+        "store_visit": "store_visits",
+        "product_view": "product_views",
+        "form_open": "forms_opened",
+    }
+    field_name = event_key_map.get((data.event or "").strip())
+    if not field_name:
+        return StandardResponse(data={"recorded": False})
+
+    target_shop_id: Optional[uuid.UUID] = None
+
+    if data.shop_id:
+        ref = data.shop_id.strip()
+        cond = (Shop.slug == ref) | (Shop.domain == ref) | (Shop.custom_domain == ref)
+        try:
+            cond = cond | (Shop.id == uuid.UUID(ref))
+        except Exception:
+            pass
+        res = await db.execute(select(Shop.id).where(cond, Shop.is_deleted == False))
+        target_shop_id = res.scalar_one_or_none()
+
+    if not target_shop_id and data.product_id:
+        p_ref = data.product_id.strip()
+        p_cond = (Product.slug == p_ref) | (Product.name.ilike(p_ref))
+        try:
+            p_cond = p_cond | (Product.id == uuid.UUID(p_ref))
+        except Exception:
+            pass
+        p_res = await db.execute(select(Product.shop_id).where(p_cond, Product.is_deleted == False))
+        target_shop_id = p_res.scalars().first()
+
+    if not target_shop_id:
+        return StandardResponse(data={"recorded": False})
+
+    cust_res = await db.execute(select(StoreCustomization).where(StoreCustomization.shop_id == target_shop_id))
+    custom = cust_res.scalar_one_or_none()
+    if not custom:
+        custom = StoreCustomization(shop_id=target_shop_id)
+        db.add(custom)
+        await db.flush()
+
+    today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    offer_cfg = dict(custom.offer_config) if isinstance(custom.offer_config, dict) else {}
+    daily = dict(offer_cfg.get("analytics_daily") or {})
+
+    day_entry = dict(daily.get(today_key) or {})
+    day_entry[field_name] = int(day_entry.get(field_name, 0)) + 1
+    daily[today_key] = day_entry
+
+    # Conserver au maximum les 400 derniers jours pour garder un JSON léger
+    if len(daily) > 400:
+        sorted_keys = sorted(daily.keys(), reverse=True)[:400]
+        daily = {k: daily[k] for k in sorted_keys}
+
+    offer_cfg["analytics_daily"] = daily
+    custom.offer_config = offer_cfg
+
+    await db.commit()
+    return StandardResponse(data={"recorded": True, "event": data.event, "date": today_key})
 
