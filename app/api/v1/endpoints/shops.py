@@ -325,6 +325,27 @@ async def list_store_products(
         results.append(item)
     return StandardResponse(data=results)
 
+def _serialize_customization(custom: StoreCustomization) -> StoreCustomizationResponse:
+    cms = (custom.offer_config or {}).get("storefront_cms", {}) if isinstance(custom.offer_config, dict) else {}
+    return StoreCustomizationResponse(
+        shop_id=custom.shop_id,
+        template_id=custom.template_id,
+        logo_url=custom.logo_url,
+        banner_url=custom.banner_url,
+        primary_color=custom.primary_color,
+        sections=custom.sections or [],
+        is_single_product_store=custom.is_single_product_store,
+        stock_urgency_count=custom.stock_urgency_count,
+        countdown_enabled=custom.countdown_enabled,
+        offer_config=custom.offer_config,
+        shop_name=cms.get("shop_name"),
+        slogan=cms.get("slogan"),
+        whatsapp_phone=cms.get("whatsapp_phone"),
+        banner_enabled=cms.get("banner_enabled", True),
+        products_enabled=cms.get("products_enabled", True),
+        reassurance_enabled=cms.get("reassurance_enabled", True),
+    )
+
 @router.get("/{id}/customization", response_model=StandardResponse[StoreCustomizationResponse])
 async def get_customization(
     id: uuid.UUID,
@@ -336,7 +357,7 @@ async def get_customization(
     custom = res.scalar_one_or_none()
     if not custom:
         raise NotFoundException("Personnalisation de boutique", str(id))
-    return StandardResponse(data=StoreCustomizationResponse.model_validate(custom))
+    return StandardResponse(data=_serialize_customization(custom))
 
 @router.put(
     "/{id}/customization",
@@ -348,7 +369,7 @@ async def update_customization(
     data: StoreCustomizationUpdate,
     db: Annotated[AsyncSession, Depends(get_db)]
 ):
-    """Mettre à jour le thème actif, logo et l'ordre des sections."""
+    """Mettre à jour le thème actif, logo, vitrine CMS et l'ordre des sections."""
     stmt = select(StoreCustomization).where(StoreCustomization.shop_id == id)
     res = await db.execute(stmt)
     custom = res.scalar_one_or_none()
@@ -364,18 +385,37 @@ async def update_customization(
     if data.primary_color:
         custom.primary_color = data.primary_color
     if data.sections is not None:
-        custom.sections = data.sections
+        custom.sections = list(data.sections)
     if data.is_single_product_store is not None:
         custom.is_single_product_store = data.is_single_product_store
     if data.stock_urgency_count is not None:
         custom.stock_urgency_count = data.stock_urgency_count
     if data.countdown_enabled is not None:
         custom.countdown_enabled = data.countdown_enabled
+
+    merged_offer = dict(custom.offer_config) if isinstance(custom.offer_config, dict) else {}
     if data.offer_config is not None:
-        custom.offer_config = data.offer_config
+        merged_offer.update(data.offer_config)
+
+    cms = dict(merged_offer.get("storefront_cms") or {})
+    if data.shop_name is not None:
+        cms["shop_name"] = data.shop_name
+    if data.slogan is not None:
+        cms["slogan"] = data.slogan
+    if data.whatsapp_phone is not None:
+        cms["whatsapp_phone"] = data.whatsapp_phone
+    if data.banner_enabled is not None:
+        cms["banner_enabled"] = data.banner_enabled
+    if data.products_enabled is not None:
+        cms["products_enabled"] = data.products_enabled
+    if data.reassurance_enabled is not None:
+        cms["reassurance_enabled"] = data.reassurance_enabled
+
+    merged_offer["storefront_cms"] = cms
+    custom.offer_config = merged_offer
 
     await db.commit()
     await db.refresh(custom)
-    return StandardResponse(message="Thème personnalisé avec succès.", data=StoreCustomizationResponse.model_validate(custom))
+    return StandardResponse(message="Thème personnalisé avec succès.", data=_serialize_customization(custom))
 
 

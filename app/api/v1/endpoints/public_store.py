@@ -22,7 +22,19 @@ async def get_public_store(
     slug: str,
     db: Annotated[AsyncSession, Depends(get_db)]
 ):
-    """Récupère les informations publiques d'une boutique vitrine par son slug ou domaine."""
+    """Récupère les informations publiques d'une boutique vitrine par son ID, slug ou domaine."""
+    clean_slug = slug.strip()
+    cond = (
+        (Shop.slug == clean_slug) |
+        (Shop.domain == clean_slug) |
+        (Shop.custom_domain == clean_slug)
+    )
+    try:
+        shop_uuid = uuid.UUID(clean_slug)
+        cond = cond | (Shop.id == shop_uuid)
+    except Exception:
+        pass
+
     stmt = (
         select(Shop)
         .options(
@@ -30,23 +42,16 @@ async def get_public_store(
             selectinload(Shop.settings),
             selectinload(Shop.products)
         )
-        .where(
-            (Shop.slug == slug) |
-            (Shop.domain == slug) |
-            (Shop.custom_domain == slug)
-        )
+        .where(cond, Shop.is_deleted == False)
     )
     res = await db.execute(stmt)
     shop = res.scalar_one_or_none()
     if not shop:
-        # Fallback to first shop for testing
-        fb_stmt = select(Shop).options(selectinload(Shop.customization), selectinload(Shop.settings), selectinload(Shop.products)).limit(1)
-        fb_res = await db.execute(fb_stmt)
-        shop = fb_res.scalar_one_or_none()
-        if not shop:
-            raise NotFoundException("Boutique", slug)
+        raise NotFoundException("Boutique", slug)
 
     active_products = [p for p in shop.products if p.status == "Actif" and not p.is_deleted]
+    offer_cfg = shop.customization.offer_config if (shop.customization and isinstance(shop.customization.offer_config, dict)) else {}
+    cms = offer_cfg.get("storefront_cms", {}) if isinstance(offer_cfg, dict) else {}
 
     return StandardResponse(
         data={
@@ -58,14 +63,20 @@ async def get_public_store(
             "status": shop.status,
             "customization": {
                 "template_id": shop.customization.template_id if shop.customization else "aura_eclat",
-                "primary_color": shop.customization.primary_color if shop.customization else "#6C4CF1",
+                "primary_color": shop.customization.primary_color if shop.customization else (shop.accent_color or "#6C4CF1"),
                 "logo_url": shop.customization.logo_url if shop.customization else None,
                 "banner_url": shop.customization.banner_url if shop.customization else None,
                 "sections": shop.customization.sections if shop.customization else [],
                 "is_single_product_store": shop.customization.is_single_product_store if shop.customization else True,
                 "stock_urgency_count": shop.customization.stock_urgency_count if shop.customization else 14,
                 "countdown_enabled": shop.customization.countdown_enabled if shop.customization else True,
-                "offer_config": shop.customization.offer_config if shop.customization else None
+                "offer_config": offer_cfg,
+                "shop_name": cms.get("shop_name") or shop.name,
+                "slogan": cms.get("slogan") or (shop.settings.slogan if shop.settings else None),
+                "whatsapp_phone": cms.get("whatsapp_phone"),
+                "banner_enabled": cms.get("banner_enabled", True),
+                "products_enabled": cms.get("products_enabled", True),
+                "reassurance_enabled": cms.get("reassurance_enabled", True),
             },
             "settings": {
                 "slogan": shop.settings.slogan if shop.settings else None,
@@ -82,23 +93,24 @@ async def get_public_product(
     slug: str,
     db: Annotated[AsyncSession, Depends(get_db)]
 ):
-    """Fiche produit publique pour vitrine mono-produit ou multi-produit."""
-    cond = (Product.slug == slug) | (Product.name.ilike(f"%{slug}%"))
+    """Fiche produit publique exacte par ID ou slug (sans bascule sur un autre produit)."""
+    clean_slug = slug.strip()
+    cond = (Product.slug == clean_slug) | (Product.name.ilike(clean_slug))
     try:
-        val_uuid = uuid.UUID(slug)
+        val_uuid = uuid.UUID(clean_slug)
         cond = cond | (Product.id == val_uuid)
     except Exception:
         pass
 
-    stmt = select(Product).options(selectinload(Product.shop).selectinload(Shop.customization)).where(cond, Product.is_deleted == False)
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.shop).selectinload(Shop.customization))
+        .where(cond, Product.is_deleted == False)
+    )
     res = await db.execute(stmt)
-    prod = res.scalar_one_or_none()
+    prod = res.scalars().first()
     if not prod:
-        # Fallback to first product
-        fb = await db.execute(select(Product).options(selectinload(Product.shop).selectinload(Shop.customization)).where(Product.is_deleted == False).limit(1))
-        prod = fb.scalar_one_or_none()
-        if not prod:
-            raise NotFoundException("Produit", slug)
+        raise NotFoundException("Produit", slug)
 
     resp = ProductResponse.model_validate(prod)
     if prod.shop:
@@ -106,6 +118,10 @@ async def get_public_product(
         resp.shop_domain = prod.shop.domain
         if prod.shop.customization:
             resp.shop_logo = prod.shop.customization.logo_url
+            offer_cfg = prod.shop.customization.offer_config or {}
+            cms = offer_cfg.get("storefront_cms", {}) if isinstance(offer_cfg, dict) else {}
+            if cms.get("shop_name"):
+                resp.shop_name = cms["shop_name"]
     return StandardResponse(data=resp)
 
 @router.post("/orders/checkout", response_model=StandardResponse[dict], status_code=status.HTTP_201_CREATED)

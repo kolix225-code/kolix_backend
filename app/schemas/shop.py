@@ -62,6 +62,12 @@ class StoreCustomizationUpdate(BaseSchema):
     stock_urgency_count: Optional[int] = None
     countdown_enabled: Optional[bool] = None
     offer_config: Optional[dict] = None
+    shop_name: Optional[str] = None
+    slogan: Optional[str] = None
+    whatsapp_phone: Optional[str] = None
+    banner_enabled: Optional[bool] = None
+    products_enabled: Optional[bool] = None
+    reassurance_enabled: Optional[bool] = None
 
 class StoreCustomizationResponse(BaseSchema):
     shop_id: uuid.UUID
@@ -74,4 +80,10 @@ class StoreCustomizationResponse(BaseSchema):
     stock_urgency_count: int = 14
     countdown_enabled: bool = True
     offer_config: Optional[dict] = None
+    shop_name: Optional[str] = None
+    slogan: Optional[str] = None
+    whatsapp_phone: Optional[str] = None
+    banner_enabled: bool = True
+    products_enabled: bool = True
+    reassurance_enabled: bool = True
 

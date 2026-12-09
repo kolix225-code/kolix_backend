@@ -25,38 +25,39 @@ class OrderService:
             s_res = await db.execute(select(Shop).where(Shop.id == data.shop_id, Shop.is_deleted == False))
             shop = s_res.scalar_one_or_none()
 
-        # 2. Par slug ou domaine de la boutique
+        # 2. Par slug, domaine ou UUID string de la boutique
         if not shop and data.shop_domain_or_slug:
-            stmt_shop = select(Shop).where(
-                (Shop.slug == data.shop_domain_or_slug) |
-                (Shop.domain == data.shop_domain_or_slug) |
-                (Shop.custom_domain == data.shop_domain_or_slug),
-                Shop.is_deleted == False
+            raw_shop_ref = data.shop_domain_or_slug.strip()
+            cond_shop = (
+                (Shop.slug == raw_shop_ref) |
+                (Shop.domain == raw_shop_ref) |
+                (Shop.custom_domain == raw_shop_ref)
             )
+            try:
+                cond_shop = cond_shop | (Shop.id == uuid.UUID(raw_shop_ref))
+            except Exception:
+                pass
+            stmt_shop = select(Shop).where(cond_shop, Shop.is_deleted == False)
             shop_res = await db.execute(stmt_shop)
             shop = shop_res.scalar_one_or_none()
 
-        # 3. Par correspondance du produit (produit_id ou nom)
-        if not shop and (data.product_id or data.product_name):
-            p_cond = []
-            if data.product_id:
-                p_cond.append(Product.id == data.product_id)
-            if data.product_name:
-                p_clean = data.product_name.split('(')[0].strip()
-                p_cond.append(Product.name.ilike(f"%{p_clean[:12]}%"))
-            p_res = await db.execute(select(Product).where(or_(*p_cond), Product.is_deleted == False))
+        # 3. Par correspondance exacte du produit (product_id prioritaire)
+        if not shop and data.product_id:
+            p_res = await db.execute(select(Product).where(Product.id == data.product_id, Product.is_deleted == False))
             matched_prod_shop = p_res.scalars().first()
             if matched_prod_shop:
                 s_res = await db.execute(select(Shop).where(Shop.id == matched_prod_shop.shop_id, Shop.is_deleted == False))
                 shop = s_res.scalar_one_or_none()
 
-        # 4. Repli sur la boutique la plus récente
+        # 4. Refus explicite si un identifiant de boutique/produit était fourni mais introuvable (éviter fuite cross-tenant)
         if not shop:
+            if data.shop_id or data.shop_domain_or_slug or data.product_id:
+                raise NotFoundException("Boutique", str(data.shop_domain_or_slug or data.shop_id or data.product_id))
             stmt_fallback = select(Shop).where(Shop.is_deleted == False).order_by(Shop.created_at.desc()).limit(1)
             fb_res = await db.execute(stmt_fallback)
             shop = fb_res.scalar_one_or_none()
             if not shop:
-                raise NotFoundException("Boutique", data.shop_domain_or_slug or "principale")
+                raise NotFoundException("Boutique", "principale")
 
         client_name = data.client_name or (data.customer.name if data.customer else "Client")
         client_phone = data.client_phone or (data.customer.phone if data.customer else "")
@@ -101,15 +102,28 @@ class OrderService:
         )
         db.add(item)
 
-        # Décrémenter le stock du produit si trouvé
-        p_clean = product_name.split('(')[0].strip()
-        stmt_p = select(Product).where(
-            Product.shop_id == shop.id,
-            Product.name.ilike(f"%{p_clean[:12]}%"),
-            Product.is_deleted == False
-        )
-        p_res = await db.execute(stmt_p)
-        matched_prod = p_res.scalars().first()
+        # Décrémenter le stock du produit si trouvé (product_id exact en priorité)
+        matched_prod = None
+        if data.product_id:
+            p_id_res = await db.execute(
+                select(Product).where(
+                    Product.id == data.product_id,
+                    Product.shop_id == shop.id,
+                    Product.is_deleted == False
+                )
+            )
+            matched_prod = p_id_res.scalars().first()
+
+        if not matched_prod:
+            p_clean = product_name.split('(')[0].strip()
+            stmt_p = select(Product).where(
+                Product.shop_id == shop.id,
+                Product.name.ilike(f"%{p_clean[:12]}%"),
+                Product.is_deleted == False
+            )
+            p_res = await db.execute(stmt_p)
+            matched_prod = p_res.scalars().first()
+
         if matched_prod and matched_prod.stock_quantity >= quantity:
             matched_prod.stock_quantity = max(0, matched_prod.stock_quantity - quantity)
             stmt_inv = select(InventoryItem).where(
