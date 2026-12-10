@@ -2,6 +2,7 @@
 from fastapi import APIRouter
 from app.api.v1.endpoints import (
     accounting,
+    admin,
     affiliates,
     ai,
     analytics,
@@ -41,4 +42,5 @@ api_router.include_router(ai.router)
 api_router.include_router(public_store.router)
 api_router.include_router(webhooks.router)
 api_router.include_router(websocket.router)
+api_router.include_router(admin.router, prefix="/admin", tags=["Administration"])
 
