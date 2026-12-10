@@ -295,7 +295,7 @@ class AuthService:
         shop = None
 
         if user.role == "Propriétaire":
-            stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
+            stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False).order_by(Shop.is_active.desc(), Shop.created_at.desc())
             shop_res = await db.execute(stmt_shop)
             shop = shop_res.scalars().first()
             permissions = ["*"]

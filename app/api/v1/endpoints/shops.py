@@ -5,12 +5,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.dependencies import PermissionChecker, get_current_shop, get_current_user
 from app.core.exceptions import NotFoundException
+from app.core.security import create_access_token
 from app.models.product import Product
 from app.models.settings import StoreSettings
 from app.models.shop import Shop, StoreCustomization, StoreTemplate
@@ -127,6 +128,13 @@ async def create_store(
     plan = data.plan or "Grow"
     max_orders = max_orders_map.get(plan, 1500)
 
+    # Marquer les précédentes boutiques du propriétaire comme secondaires
+    await db.execute(
+        update(Shop)
+        .where(Shop.owner_id == current_user.id, Shop.is_deleted == False)
+        .values(is_active=False)
+    )
+
     shop = Shop(
         owner_id=current_user.id,
         name=clean_name,
@@ -189,6 +197,50 @@ async def create_store(
         logo_url=None
     )
     return StandardResponse(message=f"Boutique '{shop.name}' créée avec succès !", data=resp)
+
+@router.post("/{store_id}/activate", response_model=StandardResponse[dict])
+async def activate_store(
+    store_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)]
+):
+    """Active la boutique sélectionnée pour toutes les données du dashboard du marchand."""
+    stmt = select(Shop).where(
+        Shop.id == store_id,
+        Shop.owner_id == current_user.id,
+        Shop.is_deleted == False
+    )
+    res = await db.execute(stmt)
+    target_shop = res.scalars().first()
+    if not target_shop:
+        raise NotFoundException("Boutique introuvable ou non autorisée.")
+
+    await db.execute(
+        update(Shop)
+        .where(Shop.owner_id == current_user.id, Shop.is_deleted == False)
+        .values(is_active=False)
+    )
+    target_shop.is_active = True
+    await db.commit()
+    await db.refresh(target_shop)
+
+    access_token = create_access_token(
+        subject=current_user.id,
+        role=current_user.role,
+        permissions=["*"],
+        shop_id=str(target_shop.id),
+    )
+
+    return StandardResponse(
+        message=f"Boutique « {target_shop.name} » activée.",
+        data={
+            "shop_id": str(target_shop.id),
+            "shop_name": target_shop.name,
+            "shop_domain": target_shop.domain,
+            "plan": target_shop.plan,
+            "access_token": access_token,
+        }
+    )
 
 @router.get("/{id}", response_model=StandardResponse[ShopResponse])
 async def get_store(

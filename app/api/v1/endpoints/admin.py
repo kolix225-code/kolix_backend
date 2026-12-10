@@ -96,7 +96,7 @@ def _normalize_plan(raw_plan: Optional[str]) -> Literal["Start", "Grow", "Pro", 
 
 def _normalize_status(user: User, primary_shop: Shop) -> Literal["Actif", "Essai", "Impayé", "Suspendu"]:
     raw_shop_status = (primary_shop.status or "").strip().lower()
-    if not user.is_active or not primary_shop.is_active or raw_shop_status in ("suspendu", "suspended", "bloqué"):
+    if not user.is_active or raw_shop_status in ("suspendu", "suspended", "bloqué"):
         return "Suspendu"
     if raw_shop_status in ("impayé", "impaye", "unpaid"):
         return "Impayé"

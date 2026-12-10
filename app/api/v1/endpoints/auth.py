@@ -131,6 +131,7 @@ async def get_me(
             "shop_id": str(shop.id) if shop else None,
             "shop_domain": shop.domain if shop else None,
             "shop_name": shop.name if shop else None,
+            "shop_plan": shop.plan if shop else None,
             "is_verified": current_user.is_verified,
         }
     )

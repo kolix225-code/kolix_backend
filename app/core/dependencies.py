@@ -1,7 +1,7 @@
 # app/core/dependencies.py
 import uuid
 from typing import Annotated, List, Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy import select
@@ -42,11 +42,37 @@ async def get_current_user(
     return user
 
 
+async def _user_can_access_shop(db: AsyncSession, shop: Shop, current_user: User) -> bool:
+    if shop.owner_id == current_user.id:
+        return True
+    from app.models.user import Collaborator
+    stmt_c = select(Collaborator).where(
+        Collaborator.shop_id == shop.id,
+        (Collaborator.email == current_user.email) | (Collaborator.phone == current_user.phone_number),
+        Collaborator.is_deleted == False
+    )
+    res_c = await db.execute(stmt_c)
+    return res_c.scalars().first() is not None
+
+
 async def get_current_shop(
     token: Annotated[Optional[str], Depends(oauth2_scheme)],
     current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)]
+    db: Annotated[AsyncSession, Depends(get_db)],
+    x_shop_id: Annotated[Optional[str], Header(alias="X-Shop-Id")] = None,
 ) -> Shop:
+    # 0. Vérifier en priorité le header X-Shop-Id envoyé par le client (changement de boutique active)
+    if x_shop_id:
+        try:
+            target_shop_id = uuid.UUID(x_shop_id.strip())
+            stmt_h = select(Shop).where(Shop.id == target_shop_id, Shop.is_deleted == False)
+            res_h = await db.execute(stmt_h)
+            shop_h = res_h.scalars().first()
+            if shop_h and await _user_can_access_shop(db, shop_h, current_user):
+                return shop_h
+        except Exception:
+            pass
+
     # 1. Vérifier si un shop_id valide est encodé dans le token JWT
     if token:
         try:
@@ -55,14 +81,18 @@ async def get_current_shop(
             if shop_id_str:
                 stmt_t = select(Shop).where(Shop.id == uuid.UUID(shop_id_str), Shop.is_deleted == False)
                 res_t = await db.execute(stmt_t)
-                shop = res_t.scalar_one_or_none()
-                if shop:
+                shop = res_t.scalars().first()
+                if shop and await _user_can_access_shop(db, shop, current_user):
                     return shop
         except Exception:
             pass
 
-    # 2. Si le compte connecté est le propriétaire d'une boutique
-    stmt = select(Shop).where(Shop.owner_id == current_user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
+    # 2. Si le compte connecté est le propriétaire d'une boutique (priorité à la boutique marquée active)
+    stmt = (
+        select(Shop)
+        .where(Shop.owner_id == current_user.id, Shop.is_deleted == False)
+        .order_by(Shop.is_active.desc(), Shop.created_at.desc())
+    )
     result = await db.execute(stmt)
     shop = result.scalars().first()
     if shop:
