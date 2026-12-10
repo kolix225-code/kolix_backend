@@ -64,7 +64,7 @@ async def get_current_shop(
     # 2. Si le compte connecté est le propriétaire d'une boutique
     stmt = select(Shop).where(Shop.owner_id == current_user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
     result = await db.execute(stmt)
-    shop = result.scalar_one_or_none()
+    shop = result.scalars().first()
     if shop:
         return shop
 
@@ -75,11 +75,11 @@ async def get_current_shop(
         Collaborator.is_deleted == False
     )
     res_collab = await db.execute(stmt_collab)
-    collab = res_collab.scalar_one_or_none()
+    collab = res_collab.scalars().first()
     if collab:
         stmt_shop = select(Shop).where(Shop.id == collab.shop_id, Shop.is_deleted == False)
         res_shop = await db.execute(stmt_shop)
-        shop = res_shop.scalar_one_or_none()
+        shop = res_shop.scalars().first()
         if shop:
             return shop
 

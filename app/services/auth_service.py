@@ -114,9 +114,9 @@ class AuthService:
         user.is_verified = True
 
         # Check if shop already exists
-        stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False)
+        stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
         shop_res = await db.execute(stmt_shop)
-        shop = shop_res.scalar_one_or_none()
+        shop = shop_res.scalars().first()
 
         # Create Affiliate Profile if not exists
         stmt_aff = select(Affiliate).where(Affiliate.user_id == user.id)
@@ -243,10 +243,10 @@ class AuthService:
         for p in phone_patterns:
             conds.append(User.phone_number == p)
 
-        # Search by email or phone
-        stmt = select(User).where(or_(*conds))
+        # Search by email or phone (ignore soft-deleted accounts)
+        stmt = select(User).where(or_(*conds), User.is_deleted == False)
         res = await db.execute(stmt)
-        user = res.scalar_one_or_none()
+        user = res.scalars().first()
 
         if not user:
             raise UnauthorizedException("Identifiant ou mot de passe incorrect.")
@@ -297,7 +297,7 @@ class AuthService:
         if user.role == "Propriétaire":
             stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
             shop_res = await db.execute(stmt_shop)
-            shop = shop_res.scalar_one_or_none()
+            shop = shop_res.scalars().first()
             permissions = ["*"]
         else:
             from app.models.user import Collaborator
@@ -318,11 +318,11 @@ class AuthService:
                 permissions = collab.permissions if collab.permissions else ["Accueil"]
                 stmt_shop = select(Shop).where(Shop.id == collab.shop_id, Shop.is_deleted == False)
                 shop_res = await db.execute(stmt_shop)
-                shop = shop_res.scalar_one_or_none()
+                shop = shop_res.scalars().first()
             else:
                 stmt_shop = select(Shop).where(Shop.owner_id == user.id, Shop.is_deleted == False).order_by(Shop.created_at.desc())
                 shop_res = await db.execute(stmt_shop)
-                shop = shop_res.scalar_one_or_none()
+                shop = shop_res.scalars().first()
 
         access_token = create_access_token(
             subject=user.id,
