@@ -130,7 +130,8 @@ class AuthService:
                 affiliate_slug=user.full_name.lower().replace(" ", "")[:15],
                 available_balance=0.0,
                 total_earned=0.0,
-                is_locked=False
+                is_locked=True,
+                lock_reason="Programme sur invitation / Accès restreint",
             )
             db.add(aff)
 

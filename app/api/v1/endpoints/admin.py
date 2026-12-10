@@ -503,7 +503,7 @@ async def toggle_merchant_suspension(
     ).scalars().all()
 
     currently_suspended = (not user.is_active) or any(
-        (not s.is_active) or (s.status or "").strip().lower() == "suspendu" for s in shops
+        (s.status or "").strip().lower() == "suspendu" for s in shops
     )
 
     if currently_suspended:
@@ -551,3 +551,152 @@ async def delete_merchant_account(
 
     await db.commit()
     return {"status": "ok", "deleted": True}
+
+
+ADMIN_PARTNER_GRANT_REASON = "Accès accordé par l'administrateur"
+ADMIN_PARTNER_REVOKE_REASON = "Accès révoqué par l'administrateur"
+
+
+def _has_admin_partner_access(aff: Optional[Affiliate]) -> bool:
+    return bool(aff and (not aff.is_locked) and (aff.lock_reason == ADMIN_PARTNER_GRANT_REASON))
+
+
+@router.get("/partners")
+async def list_admin_partner_merchants(
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(get_current_admin),
+):
+    """Liste tous les marchands avec l'état de leur accès au menu Partenaire."""
+    merchants = await _load_merchant_records(db)
+
+    users_res = await db.execute(select(User.id, User.email).where(User.is_deleted == False))
+    email_map: Dict[str, str] = {str(uid): em for uid, em in users_res.all()}
+
+    affs_res = await db.execute(select(Affiliate))
+    affs = affs_res.scalars().all()
+    aff_by_user: Dict[str, Affiliate] = {str(a.user_id): a for a in affs}
+
+    refs_res = await db.execute(select(AffiliateReferral.affiliate_id))
+    ref_counts: Dict[uuid.UUID, int] = {}
+    for (aff_id,) in refs_res.all():
+        ref_counts[aff_id] = ref_counts.get(aff_id, 0) + 1
+
+    items = []
+    granted_count = 0
+    for m in merchants:
+        uid = m["id"]
+        aff = aff_by_user.get(uid)
+        has_access = _has_admin_partner_access(aff)
+        if has_access:
+            granted_count += 1
+        items.append(
+            {
+                "id": uid,
+                "shop": m["shop"],
+                "domain": m["domain"],
+                "owner": m["owner"],
+                "email": email_map.get(uid, ""),
+                "phone": m["phone"],
+                "country": m["country"],
+                "plan": m["plan"],
+                "status": m["status"],
+                "partner_access": has_access,
+                "affiliate_code": aff.affiliate_code if aff else None,
+                "referrals_count": ref_counts.get(aff.id, 0) if aff else 0,
+                "total_earned": float(aff.total_earned or 0.0) if aff else 0.0,
+            }
+        )
+
+    return {
+        "items": items,
+        "total": len(items),
+        "granted_count": granted_count,
+    }
+
+
+@router.post("/partners/{merchant_id}/grant")
+async def grant_partner_access(
+    merchant_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(get_current_admin),
+):
+    """Attribue l'accès au menu Partenaire pour un marchand donné."""
+    import random
+    import re
+
+    user = (
+        await db.execute(select(User).where(User.id == merchant_id, User.is_deleted == False))
+    ).scalars().first()
+    if not user:
+        raise NotFoundException("Compte marchand introuvable.")
+
+    aff = (
+        await db.execute(select(Affiliate).where(Affiliate.user_id == merchant_id))
+    ).scalars().first()
+
+    if not aff:
+        base_slug = re.sub(r"[^a-z0-9]", "", (user.full_name or "kolix").lower())[:12] or "kolix"
+        aff = Affiliate(
+            user_id=user.id,
+            affiliate_code=f"KX{(user.full_name or 'KX')[:3].upper()}{random.randint(10, 99)}",
+            affiliate_slug=f"{base_slug}{random.randint(10, 99)}",
+            available_balance=0.0,
+            total_earned=0.0,
+            is_locked=False,
+            lock_reason=ADMIN_PARTNER_GRANT_REASON,
+        )
+        db.add(aff)
+    else:
+        aff.is_locked = False
+        aff.lock_reason = ADMIN_PARTNER_GRANT_REASON
+
+    await db.commit()
+    await db.refresh(aff)
+    return {
+        "status": "ok",
+        "partner_access": True,
+        "affiliate_code": aff.affiliate_code,
+    }
+
+
+@router.post("/partners/{merchant_id}/revoke")
+async def revoke_partner_access(
+    merchant_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(get_current_admin),
+):
+    """Révoque l'accès au menu Partenaire pour un marchand donné (grise le menu)."""
+    import random
+    import re
+
+    user = (
+        await db.execute(select(User).where(User.id == merchant_id, User.is_deleted == False))
+    ).scalars().first()
+    if not user:
+        raise NotFoundException("Compte marchand introuvable.")
+
+    aff = (
+        await db.execute(select(Affiliate).where(Affiliate.user_id == merchant_id))
+    ).scalars().first()
+
+    if not aff:
+        base_slug = re.sub(r"[^a-z0-9]", "", (user.full_name or "kolix").lower())[:12] or "kolix"
+        aff = Affiliate(
+            user_id=user.id,
+            affiliate_code=f"KX{(user.full_name or 'KX')[:3].upper()}{random.randint(10, 99)}",
+            affiliate_slug=f"{base_slug}{random.randint(10, 99)}",
+            available_balance=0.0,
+            total_earned=0.0,
+            is_locked=True,
+            lock_reason=ADMIN_PARTNER_REVOKE_REASON,
+        )
+        db.add(aff)
+    else:
+        aff.is_locked = True
+        aff.lock_reason = ADMIN_PARTNER_REVOKE_REASON
+
+    await db.commit()
+    return {
+        "status": "ok",
+        "partner_access": False,
+    }

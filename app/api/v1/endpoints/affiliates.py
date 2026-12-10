@@ -20,6 +20,14 @@ from app.schemas.common import StandardResponse
 
 router = APIRouter(prefix="/affiliates", tags=["Affiliation & Partenaires"])
 
+ADMIN_GRANTED_REASON = "Accès accordé par l'administrateur"
+DEFAULT_LOCKED_REASON = "Programme sur invitation / Accès restreint"
+
+
+def _has_partner_access(aff: Affiliate | None) -> bool:
+    return bool(aff and (not aff.is_locked) and (aff.lock_reason == ADMIN_GRANTED_REASON))
+
+
 @router.get("/summary", response_model=StandardResponse[AffiliateSummaryResponse])
 async def get_affiliate_summary(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -28,22 +36,27 @@ async def get_affiliate_summary(
     """Synthèse des gains d'affiliation, lien de parrainage et code promo."""
     stmt = select(Affiliate).where(Affiliate.user_id == current_user.id)
     res = await db.execute(stmt)
-    aff = res.scalar_one_or_none()
+    aff = res.scalars().first()
 
     if not aff:
+        import random
+        import re
+        base_slug = re.sub(r"[^a-z0-9]", "", (current_user.full_name or "kolix").lower())[:12] or "kolix"
         aff = Affiliate(
             user_id=current_user.id,
-            affiliate_code=f"KX{current_user.full_name[:3].upper()}10",
-            affiliate_slug=current_user.full_name.lower().replace(" ", "")[:15],
+            affiliate_code=f"KX{(current_user.full_name or 'KX')[:3].upper()}{random.randint(10, 99)}",
+            affiliate_slug=f"{base_slug}{random.randint(10, 99)}",
             available_balance=0.0,
             total_earned=0.0,
-            is_locked=False
+            is_locked=True,
+            lock_reason=DEFAULT_LOCKED_REASON,
         )
         db.add(aff)
         await db.commit()
         await db.refresh(aff)
-    elif aff.is_locked:
-        aff.is_locked = False
+    elif not _has_partner_access(aff) and not aff.is_locked:
+        aff.is_locked = True
+        aff.lock_reason = aff.lock_reason or DEFAULT_LOCKED_REASON
         await db.commit()
         await db.refresh(aff)
 
@@ -88,8 +101,8 @@ async def get_affiliate_summary(
             affiliate_link=f"kolix.app/r/{aff.affiliate_slug}",
             available_balance=float(aff.available_balance),
             total_earned=float(aff.total_earned),
-            is_locked=aff.is_locked,
-            lock_reason=aff.lock_reason or "Programme sur invitation / Accès restreint",
+            is_locked=not _has_partner_access(aff),
+            lock_reason=aff.lock_reason or DEFAULT_LOCKED_REASON,
             monthly_gains=monthly_gains,
             referrals=[AffiliateReferralResponse.model_validate(r) for r in referrals]
         )
@@ -109,8 +122,8 @@ async def transfer_commissions(
     if not aff or aff.available_balance < data.amount:
         raise BadRequestException("Solde de commissions insuffisant pour ce transfert.")
 
-    if aff.is_locked:
-        raise BadRequestException(f"L'espace partenaire est verrouillé ({aff.lock_reason or 'Accès restreint'}). Transfert impossible.")
+    if not _has_partner_access(aff):
+        raise BadRequestException(f"L'espace partenaire est verrouillé ({aff.lock_reason or DEFAULT_LOCKED_REASON}). Transfert impossible.")
 
     aff.available_balance -= data.amount
 
@@ -156,6 +169,8 @@ async def subscribe_with_commissions(
     aff = res.scalar_one_or_none()
     if not aff:
         raise NotFoundException("Profil partenaire non trouvé.")
+    if not _has_partner_access(aff):
+        raise BadRequestException(f"L'espace partenaire est verrouillé ({aff.lock_reason or DEFAULT_LOCKED_REASON}).")
 
     PLAN_PRICES = {
         "Start": 5000,
