@@ -10,8 +10,8 @@ class ProductCreate(BaseSchema):
     price: float
     price_old: Optional[float] = None
     stock_quantity: int = 0
-    stock_main: str = "Entrepôt Abidjan"
-    stock_rest: str = "Rayon boutique"
+    stock_main: str = ""
+    stock_rest: str = ""
     product_type: str = "Simple"
     has_countdown: bool = False
     description: Optional[str] = None
